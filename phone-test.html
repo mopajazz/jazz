@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Phone recording test - Jazz Interactive</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Serif:wght@600&family=IBM+Plex+Sans:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="./ji-polish.css">
+<script>if(matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.classList.add('dark')</script>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--ji-paper);color:var(--ji-ink);font:17px/1.5 var(--ji-sans)}
+  main{max-width:560px;margin:0 auto;padding:24px 20px 56px}
+  h1{font:600 28px/1.2 var(--ji-display);margin:0 0 8px}
+  p{margin:0 0 16px}
+  button{display:block;width:100%;min-height:54px;margin:0 0 12px;padding:12px 16px;font:600 17px/1.3 var(--ji-sans);text-align:left;color:var(--ji-on-accent);background:var(--ji-brass);border:1px solid var(--ji-brass);border-radius:var(--ji-radius);cursor:pointer}
+  button:disabled{opacity:.45;cursor:default}
+  button.quiet{color:var(--ji-ink);background:transparent;border-color:var(--ji-edge)}
+  :focus-visible{outline:2px solid var(--ji-brass);outline-offset:3px}
+  #say{min-height:52px;margin:4px 0 20px;font-weight:600}
+  fieldset{border:0;border-top:1px solid var(--ji-line);margin:0;padding:18px 0 10px}
+  legend{float:left;width:100%;margin-bottom:6px;font-weight:600}
+  label{display:flex;clear:both;align-items:center;gap:12px;min-height:44px;cursor:pointer}
+  input[type=radio]{width:22px;height:22px;margin:0;accent-color:var(--ji-brass)}
+  textarea{width:100%;height:190px;margin-bottom:12px;padding:12px;font:14px/1.5 var(--ji-mono);color:var(--ji-ink);background:var(--ji-surface);border:1px solid var(--ji-edge);border-radius:var(--ji-radius)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Phone recording test</h1>
+  <p>Take your headphones off, turn the ringer on and turn the volume up. Have your instrument ready, or just sing.</p>
+
+  <button id="play">1. Play the band</button>
+  <button id="record">2. Play the band and record me</button>
+  <button id="back" disabled>3. Play my recording</button>
+  <p id="say" role="status">Start with step 1, and remember how loud the band is.</p>
+
+  <fieldset id="q-band"><legend>In step 2, how did the band sound compared with step 1?</legend>
+    <label><input type="radio" name="band" value="The same">The same</label>
+    <label><input type="radio" name="band" value="Quieter">Quieter</label>
+    <label><input type="radio" name="band" value="Different speaker">It moved to a different speaker</label>
+  </fieldset>
+  <fieldset id="q-rec"><legend>In step 3, what could you hear?</legend>
+    <label><input type="radio" name="rec" value="Both me and the band">Both me and the band</label>
+    <label><input type="radio" name="rec" value="Only me">Only me</label>
+    <label><input type="radio" name="rec" value="Only the band">Only the band</label>
+    <label><input type="radio" name="rec" value="Nothing">Nothing</label>
+  </fieldset>
+  <fieldset id="q-method"><legend>Then try steps 2 and 3 again with Method B</legend>
+    <label><input type="radio" name="method" value="A" checked>Method A</label>
+    <label><input type="radio" name="method" value="B">Method B</label>
+  </fieldset>
+
+  <fieldset><legend>Results</legend></fieldset>
+  <textarea id="results" readonly aria-label="Results"></textarea>
+  <button id="copy" class="quiet">Copy results</button>
+  <p>Your recording stays on this phone and is gone when you close the page.</p>
+</main>
+<script src="./change-running/recorder.js"></script>
+<script>
+(function () {
+  const $ = id => document.getElementById(id), say = t => { $('say').textContent = t; };
+  const SECONDS = Number(new URLSearchParams(location.search).get('seconds')) || 12;
+  const runs = {}; // what happened with each method
+  let ctx, band, playing, take;
+
+  const picked = name => (document.querySelector(`input[name=${name}]:checked`) || {}).value;
+  const busy = on => { $('play').disabled = $('record').disabled = on; $('back').disabled = on || !take; };
+
+  async function ready() {
+    if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx.resume();
+    if (!band) band = await ctx.decodeAudioData(await (await fetch('./change-running/backing/band-132.mp3')).arrayBuffer());
+  }
+  function sound(buffer, seconds) {
+    if (playing) try { playing.stop(); } catch (e) {}
+    const s = playing = ctx.createBufferSource(), at = ctx.currentTime + 0.1;
+    s.buffer = buffer; s.connect(ctx.destination); s.start(at); s.stop(at + seconds);
+    return { at, ended: new Promise(done => { s.onended = done; }) };
+  }
+  // How long after the page played the band did the microphone hear it?
+  function lateness(t, at) {
+    const STEP = 200, shape = (x, rate, from) => Float32Array.from({ length: Math.floor((SECONDS - 1) * STEP) }, (_, i) => {
+      let e = 0; const a = Math.round((from + i / STEP) * rate), b = a + Math.round(rate / STEP);
+      for (let k = a; k < b; k++) { const d = (x[k] || 0) - (x[k - 1] || 0); e += d * d; }
+      return Math.sqrt(e);
+    });
+    const rises = x => x.map((v, i) => Math.max(0, v - (x[i - 1] || 0)));
+    const played = rises(shape(band.getChannelData(0), band.sampleRate, 0)), heard = rises(shape(t.samples, t.rate, at - t.t0));
+    let best = 0, where = 0, total = 0, count = 0;
+    for (let lag = 0; lag < 0.6 * STEP; lag++) { let s = 0; for (let i = 0; i + lag < heard.length; i++) s += played[i] * heard[i + lag]; total += s; count++; if (s > best) { best = s; where = lag; } }
+    return best > 2 * total / count ? `${where * 1000 / STEP} ms` : 'not clear';
+  }
+  function write() {
+    const lines = Object.entries(runs).map(([m, r]) => [`Method ${m}`, `  band: ${r.band || '?'}`, `  recording: ${r.rec || '?'}`, ...r.facts.map(f => '  ' + f)].join('\n'));
+    $('results').value = [...lines, navigator.userAgent].join('\n');
+  }
+
+  $('play').onclick = async () => {
+    busy(true); say('Loading the band…');
+    try { await ready(); } catch (e) { busy(false); return say('The band didn’t load. Check your connection and try again.'); }
+    say('Listen to how loud this is, and where it comes from.');
+    await sound(band, SECONDS).ended;
+    busy(false); say('Now step 2. Play or sing along with the band.');
+  };
+  $('record').onclick = async () => {
+    const method = picked('method'); busy(true); say('Getting the microphone…');
+    try {
+      if (navigator.audioSession) navigator.audioSession.type = method === 'B' ? 'play-and-record' : 'auto';
+      await ready();
+      const { settings } = await JIRecorder.open(ctx);
+      JIRecorder.start();
+      const { at, ended } = sound(band, SECONDS);
+      say('Recording. Play or sing along, and notice how loud the band is.');
+      await ended;
+      take = JIRecorder.stop(); JIRecorder.close();
+      if (navigator.audioSession) navigator.audioSession.type = 'auto';
+      const peak = take.samples.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+      const off = k => `${k} ${settings[k] === false ? 'off' : settings[k] === true ? 'ON' : 'not reported'}`;
+      runs[method] = { facts: [
+        `seconds recorded: ${Math.round(take.samples.length / take.rate)}`, `loudest point: ${peak.toFixed(3)}`, `band heard after: ${lateness(take, at)}`,
+        off('echoCancellation'), off('noiseSuppression'), off('autoGainControl'), `sample rate ${ctx.sampleRate}, microphone ${settings.sampleRate || '?'}`,
+        `reported delay: ${Math.round((ctx.outputLatency || 0) * 1000)} ms`, `audio session control: ${navigator.audioSession ? 'yes' : 'no'}`] };
+      document.querySelectorAll('#q-band input,#q-rec input').forEach(i => { i.checked = false; });
+      write(); busy(false); say('Now step 3. Listen back, then answer the questions below.');
+    } catch (e) {
+      JIRecorder.close(); if (playing) try { playing.stop(); } catch (x) {}
+      busy(false);
+      say(e.name === 'NotAllowedError' ? 'Your browser blocked the microphone. Allow it for this page, then try step 2 again.' : `That didn’t work (${e.name}: ${e.message}). Try step 2 again.`);
+    }
+  };
+  $('back').onclick = async () => {
+    const x = JIRecorder.level(take.samples);
+    if (!x) return say('The recording is silent. Choose “Nothing” below.');
+    const b = ctx.createBuffer(1, x.length, take.rate); b.copyToChannel(x, 0);
+    ctx.resume(); busy(true); say('This is what the phone heard.');
+    await sound(b, b.duration).ended;
+    busy(false); say('Answer the questions below, then try Method B.');
+  };
+  document.onchange = e => { const r = runs[picked('method')]; if (r && (e.target.name === 'band' || e.target.name === 'rec')) { r[e.target.name] = e.target.value; write(); } };
+  $('copy').onclick = async () => {
+    try { await navigator.clipboard.writeText($('results').value); say('Copied. Paste it into our chat.'); }
+    catch (e) { $('results').select(); say('Copy the selected text and paste it into our chat.'); }
+  };
+})();
+</script>
+</body>
+</html>
